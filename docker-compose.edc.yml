@@ -1,0 +1,329 @@
+# =============================================================================
+# docker-compose.edc.yml
+# Eclipse EDC  --  Provider ↔ Consumer data-transfer setup (DCP-enabled)
+#
+# Architecture:
+#   vault        (HashiCorp Vault -- dev mode, shared secret store)
+#   provider-cp  (control-plane)  ←→  consumer-cp  (control-plane)
+#   provider-dp  (data-plane)          consumer-dp  (data-plane)
+#   pg-provider  (PostgreSQL)          pg-consumer  (PostgreSQL)
+#
+# Both connectors use an EXTERNAL IdentityHub as DCP wallet.
+# =============================================================================
+
+services:
+
+  # ===========================================================================
+  #  VAULT TOKEN GENERATOR
+  #
+  #  Generates a random root token on each `docker compose up` and writes it
+  #  to a shared volume so all services can read it.  This avoids committing
+  #  a well-known token while keeping the local-dev workflow simple.
+  # ===========================================================================
+  vault-token-gen:
+    image: alpine:3.21
+    container_name: vault-token-gen
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        TOKEN=$$(cat /dev/urandom | tr -dc 'a-zA-Z0-9' | head -c 32)
+        printf '%s' "$$TOKEN" > /vault-token/token
+        echo "Vault root token generated (length=$${#TOKEN})"
+    volumes:
+      - vault-token:/vault-token
+    restart: "no"
+
+  # ===========================================================================
+  #  HASHICORP VAULT  (dev mode -- randomly generated root token)
+  #
+  #  The root token is generated fresh on every `docker compose up` by the
+  #  vault-token-gen service and shared via the vault-token volume.
+  #  For non-local deploys, use Vault's unsealing workflow and proper auth
+  #  methods instead of dev mode.
+  # ===========================================================================
+  vault:
+    image: hashicorp/vault:1.19
+    container_name: vault
+    cap_add:
+      - IPC_LOCK
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        export VAULT_DEV_ROOT_TOKEN_ID=$$(cat /vault-token/token)
+        exec vault server -dev -dev-listen-address="0.0.0.0:8200"
+    environment:
+      VAULT_ADDR: "http://127.0.0.1:8200"
+    ports:
+      - "8200:8200"
+    volumes:
+      - vault-token:/vault-token:ro
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    depends_on:
+      vault-token-gen:
+        condition: service_completed_successfully
+    networks:
+      - edc-network
+    restart: unless-stopped
+
+  # -- Vault init (seeds secrets, then exits) --------------------------------
+  vault-init:
+    image: hashicorp/vault:1.19
+    container_name: vault-init
+    entrypoint: /bin/sh
+    command:
+      - -c
+      - |
+        export VAULT_TOKEN=$$(cat /vault-token/token)
+        exec /scripts/vault-init.sh
+    environment:
+      VAULT_ADDR: "http://vault:8200"
+    volumes:
+      - ./scripts/vault-init.sh:/scripts/vault-init.sh:ro
+      - vault-token:/vault-token:ro
+    depends_on:
+      vault:
+        condition: service_healthy
+    networks:
+      - edc-network
+    restart: "no"
+
+  # ===========================================================================
+  #  PROVIDER
+  # ===========================================================================
+
+  # -- Provider control-plane ------------------------------------------------
+  provider-cp:
+    image: edc-controlplane-dcp:latest
+    container_name: provider-cp
+    build:
+      context: ./launcher/controlplane-dcp
+      dockerfile: Dockerfile
+    entrypoint:
+      - sh
+      - -c
+      - |
+        export EDC_VAULT_HASHICORP_TOKEN=$$(cat /vault-token/token)
+        exec java -jar connector-cp.jar --log-level=DEBUG
+    volumes:
+      - ./config/provider.properties:/app/config/connector.properties:ro
+      - vault-token:/vault-token:ro
+    ports:
+      - "18080:8080"   # default / health
+      - "18181:8181"   # management API
+      - "18282:8282"   # protocol (DSP) API
+      - "19191:9191"   # control API (internal, used by data-plane)
+    environment:
+      EDC_FS_CONFIG: "/app/config/connector.properties"
+    depends_on:
+      pg-provider:
+        condition: service_healthy
+      vault-init:
+        condition: service_completed_successfully
+    networks:
+      - edc-network
+    restart: unless-stopped
+
+  # -- Provider data-plane ---------------------------------------------------
+  provider-dp:
+    image: edc-dataplane:latest
+    container_name: provider-dp
+    build:
+      context: ./launcher/dataplane
+      dockerfile: Dockerfile
+    entrypoint:
+      - sh
+      - -c
+      - |
+        export EDC_VAULT_HASHICORP_TOKEN=$$(cat /vault-token/token)
+        exec java -jar connector-dp.jar
+    volumes:
+      - ./config/provider-dp.properties:/app/config/connector.properties:ro
+      - vault-token:/vault-token:ro
+    ports:
+      - "18083:8083"   # default / health
+      - "19291:9291"   # control API (receives dataflow commands)
+      - "18383:8383"   # public API (consumer pulls data through here)
+    environment:
+      EDC_FS_CONFIG: "/app/config/connector.properties"
+    depends_on:
+      pg-provider:
+        condition: service_healthy
+      provider-cp:
+        condition: service_started
+      vault-init:
+        condition: service_completed_successfully
+    networks:
+      - edc-network
+    restart: unless-stopped
+
+  # -- Provider PostgreSQL ---------------------------------------------------
+  pg-provider:
+    image: postgres:16
+    container_name: pg-provider
+    environment:
+      POSTGRES_DB: edc
+      POSTGRES_USER: edc
+      POSTGRES_PASSWORD: edcpass
+    ports:
+      - "5434:5432"
+    volumes:
+      - pg-provider-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edc -d edc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - edc-network
+    restart: unless-stopped
+
+  # ===========================================================================
+  #  CONSUMER
+  # ===========================================================================
+
+  # -- Consumer control-plane ------------------------------------------------
+  consumer-cp:
+    image: edc-controlplane-dcp:latest
+    container_name: consumer-cp
+    build:
+      context: ./launcher/controlplane-dcp
+      dockerfile: Dockerfile
+    entrypoint:
+      - sh
+      - -c
+      - |
+        export EDC_VAULT_HASHICORP_TOKEN=$$(cat /vault-token/token)
+        exec java -jar connector-cp.jar --log-level=DEBUG
+    volumes:
+      - ./config/consumer.properties:/app/config/connector.properties:ro
+      - vault-token:/vault-token:ro
+    ports:
+      - "28080:8080"   # default / health
+      - "28181:8181"   # management API
+      - "28282:8282"   # protocol (DSP) API
+      - "29191:9191"   # control API (internal, used by data-plane)
+    environment:
+      EDC_FS_CONFIG: "/app/config/connector.properties"
+    depends_on:
+      pg-consumer:
+        condition: service_healthy
+      vault-init:
+        condition: service_completed_successfully
+    networks:
+      - edc-network
+    restart: unless-stopped
+
+  # -- Consumer data-plane ---------------------------------------------------
+  consumer-dp:
+    image: edc-dataplane:latest
+    container_name: consumer-dp
+    build:
+      context: ./launcher/dataplane
+      dockerfile: Dockerfile
+    entrypoint:
+      - sh
+      - -c
+      - |
+        export EDC_VAULT_HASHICORP_TOKEN=$$(cat /vault-token/token)
+        exec java -jar connector-dp.jar
+    volumes:
+      - ./config/consumer-dp.properties:/app/config/connector.properties:ro
+      - vault-token:/vault-token:ro
+    ports:
+      - "28083:8083"   # default / health
+      - "29291:9291"   # control API (receives dataflow commands)
+      - "28383:8383"   # public API (provider pushes / consumer pulls data)
+    environment:
+      EDC_FS_CONFIG: "/app/config/connector.properties"
+    depends_on:
+      pg-consumer:
+        condition: service_healthy
+      consumer-cp:
+        condition: service_started
+      vault-init:
+        condition: service_completed_successfully
+    networks:
+      - edc-network
+    restart: unless-stopped
+
+  # -- Consumer PostgreSQL ---------------------------------------------------
+  pg-consumer:
+    image: postgres:16
+    container_name: pg-consumer
+    environment:
+      POSTGRES_DB: edc
+      POSTGRES_USER: edc
+      POSTGRES_PASSWORD: edcpass
+    ports:
+      - "5433:5432"
+    volumes:
+      - pg-consumer-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edc -d edc"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - edc-network
+    restart: unless-stopped
+
+# =============================================================================
+# Volumes & Networks
+# =============================================================================
+volumes:
+  vault-token:
+    name: edc-vault-token   # explicit name so the IdentityHub stack can mount it as external
+  pg-provider-data:
+  pg-consumer-data:
+
+networks:
+  edc-network:
+    external: true
+    name: edc-shared
+    # Create this network before starting either stack:
+    #   docker network create edc-shared
+    # This allows EDC connectors and IdentityHub to communicate.
+
+# =============================================================================
+# PORT MAP (host → container)
+# =============================================================================
+#
+#  Provider                        Consumer
+#  --------                        --------
+#  18080 → 8080  default/health    28080 → 8080
+#  18181 → 8181  management API    28181 → 8181
+#  18282 → 8282  protocol (DSP)    28282 → 8282
+#  19191 → 9191  control API (CP)  29191 → 9191
+#  18083 → 8083  data-plane health 28083 → 8083
+#  19291 → 9291  data-plane ctrl   29291 → 9291
+#  18383 → 8383  data-plane public 28383 → 8383
+#   5434 → 5432  postgres           5433 → 5432
+#
+# =============================================================================
+# BUILD THE DOCKER IMAGES
+# =============================================================================
+#
+# 1. Build the shadow jars:
+#
+#   ./gradlew :launcher:controlplane-dcp:shadowJar :launcher:dataplane:shadowJar
+#
+# 2. Build Docker images:
+#
+#   docker build -t edc-controlplane-dcp:latest launcher/controlplane-dcp
+#   docker build -t edc-dataplane:latest        launcher/dataplane
+#
+# 3. Create the shared network (needed once):
+#
+#   docker network create edc-shared
+#
+# 4. Start:
+#
+#   docker compose -f docker-compose.edc.yml up -d
+#
+# =============================================================================

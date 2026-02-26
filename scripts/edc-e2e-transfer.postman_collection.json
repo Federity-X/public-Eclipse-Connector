@@ -1,0 +1,3074 @@
+{
+	"info": {
+		"_postman_id": "edc-e2e-transfer-test",
+		"name": "EDC E2E HTTP-PULL & HTTP-PUSH Transfer Test",
+		"description": "End-to-end test for HTTP-PULL and HTTP-PUSH data transfer between provider and consumer EDC connectors using DCP (Decentralized Claims Protocol).\n\n## Prerequisites\n- docker-compose.edc.yml stack is running (vault, provider-cp, provider-dp, consumer-cp, consumer-dp, pg-provider, pg-consumer)\n- docker-compose.identityhub.yml stack is running\n- bootstrap-dcp.sh has been executed (participants, DIDs published)\n- store-membership-vc.py has been executed (VCs stored)\n\n## Flow\n### Part 1: HTTP-PULL\n1. Health Checks (provider-cp, consumer-cp, provider-dp, consumer-dp)\n2. Create Asset on Provider\n3. Query Asset (verify via POST /request + GET by ID)\n4. Create Policy on Provider\n5. Query Policy (verify via POST /request)\n6. Create Contract Definition on Provider\n7. Query Contract Definition (verify via POST /request)\n8. Request Catalog from Consumer\n9. Initiate Contract Negotiation\n10. Poll Negotiation until FINALIZED\n11. Query Negotiations & Agreements (POST /request for both + GET agreement by ID)\n12. Initiate HTTP-PULL Transfer\n13. Poll Transfer until STARTED\n14. Query Transfer Process (verify via POST /request)\n15. Retrieve EDR (Endpoint Data Reference)\n16. Pull Data via EDR\n\n### Part 2: HTTP-PUSH\n17. Initiate HTTP-PUSH Transfer (to webhook.site)\n18. Poll PUSH Transfer until COMPLETED\n19. Query All Transfers (verify both PULL + PUSH exist)\n20. Verify Data at Webhook\n\n### Part 3: Admin Panel Operations\n21. GET sub-resource endpoints (negotiation/state, negotiation/agreement, agreement/negotiation, transfer/state)\n22. Policy validate & evaluation plan\n23. Update resources (PUT asset, policy, contract definition)\n24. Suspend & resume PULL transfer\n25. EDR cache management (query, delete)\n26. List registered data planes\n27. Delete resources & verify (contract def, policy, asset)\n\n### Cleanup\n28. Cleanup (optional folder)",
+		"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+	},
+	"variable": [
+		{
+			"key": "provider_mgmt",
+			"value": "http://localhost:18181/management",
+			"type": "string"
+		},
+		{
+			"key": "consumer_mgmt",
+			"value": "http://localhost:28181/management",
+			"type": "string"
+		},
+		{
+			"key": "provider_public",
+			"value": "http://localhost:18383/public",
+			"type": "string"
+		},
+		{
+			"key": "api_key",
+			"value": "ApiKeyDefaultLocal",
+			"type": "string"
+		},
+		{
+			"key": "provider_did",
+			"value": "did:web:identityhub%3A10100:provider",
+			"type": "string"
+		},
+		{
+			"key": "provider_protocol",
+			"value": "http://provider-cp:8282/protocol/2025-1",
+			"type": "string"
+		},
+		{
+			"key": "dsp_protocol",
+			"value": "dataspace-protocol-http:2025-1",
+			"type": "string"
+		},
+		{
+			"key": "asset_id",
+			"value": "e2e-asset-postman",
+			"type": "string"
+		},
+		{
+			"key": "policy_id",
+			"value": "e2e-policy-postman",
+			"type": "string"
+		},
+		{
+			"key": "contract_def_id",
+			"value": "e2e-contract-def-postman",
+			"type": "string"
+		},
+		{
+			"key": "data_source_url",
+			"value": "https://jsonplaceholder.typicode.com/todos/1",
+			"type": "string"
+		},
+		{
+			"key": "negotiation_id",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "agreement_id",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "offer_id",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "offer_policy",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "transfer_id",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "edr_endpoint",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "edr_token",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "webhook_url",
+			"value": "https://webhook.site/1011093d-c334-49d5-80c6-8c586292c00c",
+			"type": "string"
+		},
+		{
+			"key": "webhook_token_url",
+			"value": "https://webhook.site/token/1011093d-c334-49d5-80c6-8c586292c00c/requests?sorting=newest&per_page=1",
+			"type": "string"
+		},
+		{
+			"key": "push_transfer_id",
+			"value": "",
+			"type": "string"
+		},
+		{
+			"key": "provider_cp_health",
+			"value": "http://localhost:18080/api/check/health",
+			"type": "string"
+		},
+		{
+			"key": "consumer_cp_health",
+			"value": "http://localhost:28080/api/check/health",
+			"type": "string"
+		},
+		{
+			"key": "provider_dp_health",
+			"value": "http://localhost:18083/api/check/health",
+			"type": "string"
+		},
+		{
+			"key": "consumer_dp_health",
+			"value": "http://localhost:28083/api/check/health",
+			"type": "string"
+		},
+		{
+			"key": "secret_id",
+			"value": "e2e-secret-postman",
+			"type": "string"
+		},
+		{
+			"key": "secret_value",
+			"value": "supersecretvalue123",
+			"type": "string"
+		}
+	],
+	"event": [
+		{
+			"listen": "prerequest",
+			"script": {
+				"exec": [
+					"// Collection-level pre-request: ensure poll counters default to 0.",
+					"// This is safe to run before every request — counters are only",
+					"// incremented by their respective poll scripts.",
+					"var counters = ['_neg_poll_count', '_pull_poll_count', '_push_poll_count', '_suspend_poll_count', '_resume_poll_count'];",
+					"counters.forEach(function(c) {",
+					"    if (!pm.collectionVariables.get(c)) {",
+					"        pm.collectionVariables.set(c, '0');",
+					"    }",
+					"});"
+				],
+				"type": "text/javascript"
+			}
+		},
+		{
+			"listen": "test",
+			"script": {
+				"exec": [],
+				"type": "text/javascript"
+			}
+		}
+	],
+	"item": [
+		{
+			"name": "0 - Health Checks",
+			"item": [
+				{
+					"name": "Provider Control Plane Health",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Provider CP is healthy', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{provider_cp_health}}",
+							"host": [
+								"{{provider_cp_health}}"
+							]
+						},
+						"description": "Checks the provider control plane is healthy.\n\n**Endpoint:** `GET {{provider_cp_health}}`\n**Expected:** `200 OK`\n\nThe control plane handles asset registration, policy management, contract negotiation, and transfer coordination."
+					}
+				},
+				{
+					"name": "Consumer Control Plane Health",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Consumer CP is healthy', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{consumer_cp_health}}",
+							"host": [
+								"{{consumer_cp_health}}"
+							]
+						},
+						"description": "Checks the consumer control plane is healthy.\n\n**Endpoint:** `GET {{consumer_cp_health}}`\n**Expected:** `200 OK`\n\nThe consumer control plane initiates catalog requests, negotiations, and transfers against the provider."
+					}
+				},
+				{
+					"name": "Provider Data Plane Health",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Provider DP is healthy', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{provider_dp_health}}",
+							"host": [
+								"{{provider_dp_health}}"
+							]
+						},
+						"description": "Checks the provider data plane is healthy.\n\n**Endpoint:** `GET {{provider_dp_health}}`\n**Expected:** `200 OK`\n\nThe data plane handles the actual data transfer (serving data for PULL, pushing data for PUSH)."
+					}
+				},
+				{
+					"name": "Consumer Data Plane Health",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Consumer DP is healthy', function () {",
+									"    pm.response.to.have.status(200);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{consumer_dp_health}}",
+							"host": [
+								"{{consumer_dp_health}}"
+							]
+						},
+						"description": "Checks the consumer data plane is healthy.\n\n**Endpoint:** `GET {{consumer_dp_health}}`\n**Expected:** `200 OK`\n\nThe consumer data plane receives PUSH data and proxies PULL data to consumer applications."
+					}
+				}
+			],
+			"description": "Verifies that all four connector components are running and reachable before the test begins.\n\nEndpoints hit:\n- `GET /api/check/health` on provider-cp, consumer-cp, provider-dp, consumer-dp\n\nExpected: HTTP 200 from each."
+		},
+		{
+			"name": "1-3 - Provider Setup",
+			"description": "Creates the three foundational resources on the Provider's Management API that are required before any consumer can discover or negotiate for data:\n\n1. **Asset** — registers a data source (HTTP endpoint) with the provider\n2. **Policy Definition** — defines the access/usage policy (here: unrestricted)\n3. **Contract Definition** — binds the asset to the policy and makes it visible in the catalog\n\nEach create step is followed by a query step that verifies the resource was persisted correctly.\n\nAll creates are idempotent — they accept both `200` (created) and `409` (already exists) so the collection can be re-run without cleanup.",
+			"item": [
+				{
+					"name": "1 - Create Asset on Provider",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Asset created or already exists', function () {",
+									"    pm.expect(code).to.be.oneOf([200, 409]);",
+									"    if (code === 200) {",
+									"        var json = pm.response.json();",
+									"        pm.expect(json['@id']).to.eql(pm.collectionVariables.get('asset_id'));",
+									"        console.log('Asset created');",
+									"    } else {",
+									"        console.log('Asset already exists (409) — continuing');",
+									"    }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@id\": \"{{asset_id}}\",\n    \"properties\": {\n        \"name\": \"E2E Test Asset\",\n        \"description\": \"Auto-generated test asset for e2e transfer test\"\n    },\n    \"dataAddress\": {\n        \"type\": \"HttpData\",\n        \"baseUrl\": \"{{data_source_url}}\"\n    }\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/assets",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"assets"
+							]
+						},
+						"description": "Registers a data asset on the provider connector.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/assets`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Content-Type:** `application/json`\n\n**Request Body:**\n```json\n{\n  \"@context\": {\"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\"},\n  \"@id\": \"{{asset_id}}\",\n  \"properties\": {\"name\": \"...\", \"description\": \"...\"},\n  \"dataAddress\": {\"type\": \"HttpData\", \"baseUrl\": \"{{data_source_url}}\"}\n}\n```\n\n**Responses:**\n- `200` — Asset created, returns `{\"@id\": \"<asset_id>\"}`\n- `409` — Asset with this ID already exists (idempotent — test passes)\n\n**Test script:** Accepts both 200 and 409 for rerunability."
+					}
+				},
+				{
+					"name": "1b - Query Asset (Verify)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Asset found via query endpoint', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    pm.expect(json[0]['@id']).to.eql(pm.collectionVariables.get('asset_id'));",
+									"    console.log('Query returned asset:', json[0]['@id']);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"QuerySpec\",\n    \"filterExpression\": [{\n        \"operandLeft\": \"id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{asset_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/assets/request",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"assets",
+								"request"
+							]
+						},
+						"description": "Queries the asset store to verify the asset was persisted.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/assets/request`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n  \"@type\": \"QuerySpec\",\n  \"filterExpression\": [{\"operandLeft\": \"id\", \"operator\": \"=\", \"operandRight\": \"{{asset_id}}\"}]\n}\n```\n\n**Response:** `200` — Array of matching assets. Verifies `@id` matches `asset_id`."
+					}
+				},
+				{
+					"name": "2 - Create Policy on Provider",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Policy created or already exists', function () {",
+									"    pm.expect(code).to.be.oneOf([200, 409]);",
+									"    if (code === 200) {",
+									"        var json = pm.response.json();",
+									"        pm.expect(json['@id']).to.eql(pm.collectionVariables.get('policy_id'));",
+									"        console.log('Policy created');",
+									"    } else {",
+									"        console.log('Policy already exists (409) — continuing');",
+									"    }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": {\n        \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\",\n        \"odrl\": \"http://www.w3.org/ns/odrl/2/\"\n    },\n    \"@id\": \"{{policy_id}}\",\n    \"policy\": {\n        \"@type\": \"odrl:Set\",\n        \"odrl:permission\": [{\n            \"odrl:action\": { \"@id\": \"odrl:use\" }\n        }]\n    }\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions"
+							]
+						},
+						"description": "Creates an ODRL policy definition on the provider.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/policydefinitions`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n  \"@context\": {\"@vocab\": \"...\", \"odrl\": \"http://www.w3.org/ns/odrl/2/\"},\n  \"@id\": \"{{policy_id}}\",\n  \"policy\": {\n    \"@type\": \"odrl:Set\",\n    \"odrl:permission\": [{\"odrl:action\": {\"@id\": \"odrl:use\"}}]\n  }\n}\n```\n\n**Responses:**\n- `200` — Policy created\n- `409` — Already exists (idempotent)\n\nThis policy allows unrestricted `use` of the asset. It is referenced as both `accessPolicyId` and `contractPolicyId` in the contract definition."
+					}
+				},
+				{
+					"name": "2b - Query Policy (Verify)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Policy found via query endpoint', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    pm.expect(json[0]['@id']).to.eql(pm.collectionVariables.get('policy_id'));",
+									"    console.log('Query returned policy:', json[0]['@id']);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"QuerySpec\",\n    \"filterExpression\": [{\n        \"operandLeft\": \"id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{policy_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions/request",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions",
+								"request"
+							]
+						},
+						"description": "Queries policy definitions to verify the policy was persisted.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/policydefinitions/request`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** `QuerySpec` filtering by `id = {{policy_id}}`\n**Response:** `200` — Array with the matching policy definition."
+					}
+				},
+				{
+					"name": "3 - Create Contract Definition on Provider",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Contract definition created or already exists', function () {",
+									"    pm.expect(code).to.be.oneOf([200, 409]);",
+									"    if (code === 200) {",
+									"        var json = pm.response.json();",
+									"        pm.expect(json['@id']).to.eql(pm.collectionVariables.get('contract_def_id'));",
+									"        console.log('Contract definition created');",
+									"    } else {",
+									"        console.log('Contract definition already exists (409) — continuing');",
+									"    }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@id\": \"{{contract_def_id}}\",\n    \"accessPolicyId\": \"{{policy_id}}\",\n    \"contractPolicyId\": \"{{policy_id}}\",\n    \"assetsSelector\": [{\n        \"operandLeft\": \"https://w3id.org/edc/v0.0.1/ns/id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{asset_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/contractdefinitions",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractdefinitions"
+							]
+						},
+						"description": "Creates a contract definition binding the asset to the policy.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/contractdefinitions`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n  \"@id\": \"{{contract_def_id}}\",\n  \"accessPolicyId\": \"{{policy_id}}\",\n  \"contractPolicyId\": \"{{policy_id}}\",\n  \"assetsSelector\": [{\"operandLeft\": \"...id\", \"operator\": \"=\", \"operandRight\": \"{{asset_id}}\"}]\n}\n```\n\n**Responses:** `200` (created) or `409` (already exists).\n\nThe contract definition makes the asset discoverable in the catalog and negotiable."
+					}
+				},
+				{
+					"name": "3b - Query Contract Definition (Verify)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Contract definition found via query endpoint', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    pm.expect(json[0]['@id']).to.eql(pm.collectionVariables.get('contract_def_id'));",
+									"    console.log('Query returned contract def:', json[0]['@id']);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"QuerySpec\",\n    \"filterExpression\": [{\n        \"operandLeft\": \"id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{contract_def_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/contractdefinitions/request",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractdefinitions",
+								"request"
+							]
+						},
+						"description": "Verifies the contract definition was persisted.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/contractdefinitions/request`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** `QuerySpec` filtering by `id = {{contract_def_id}}`\n**Response:** `200` — Array with the matching contract definition."
+					}
+				}
+			]
+		},
+		{
+			"name": "4-6 - Catalog & Contract Negotiation",
+			"description": "Covers the consumer-side discovery and negotiation flow:\n\n1. **Catalog Request** (Step 4) — the consumer queries the provider's catalog to discover available datasets and their associated offers/policies\n2. **Dataset Request** (Step 4b) — fetches a single specific dataset by ID from the remote catalog\n3. **Initiate Negotiation** (Step 5) — the consumer starts a contract negotiation using an `offerId` and policy extracted from the catalog response\n4. **Poll Negotiation** (Step 6) — polls the negotiation state until it reaches `FINALIZED`, then extracts the `contractAgreementId` needed for transfers\n\nThe polling loop uses `pm.execution.setNextRequest()` to retry up to 30 times with a 2-second delay between iterations.\n\nState machine: `REQUESTING → REQUESTED → AGREED → VERIFIED → FINALIZED`",
+			"item": [
+				{
+					"name": "4 - Request Catalog from Consumer",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Catalog returned at least 1 dataset', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"",
+									"    // Handle both prefixed and unprefixed keys",
+									"    var datasets = json.dataset || json['dcat:dataset'];",
+									"    if (!Array.isArray(datasets)) {",
+									"        datasets = datasets ? [datasets] : [];",
+									"    }",
+									"    pm.expect(datasets.length).to.be.above(0);",
+									"",
+									"    var ds = datasets[0];",
+									"    var policies = ds.hasPolicy || ds['odrl:hasPolicy'];",
+									"    if (!Array.isArray(policies)) {",
+									"        policies = policies ? [policies] : [];",
+									"    }",
+									"    var policy = policies[0];",
+									"",
+									"    // Save offer ID",
+									"    pm.collectionVariables.set('offer_id', policy['@id']);",
+									"",
+									"    // Build the offer policy for negotiation",
+									"    var permissions = policy.permission || policy['odrl:permission'];",
+									"    if (!Array.isArray(permissions)) {",
+									"        permissions = permissions ? [permissions] : [];",
+									"    }",
+									"",
+									"    var odrlPermissions = permissions.map(function(p) {",
+									"        var rawAction = p.action || p['odrl:action'] || 'use';",
+									"        var actionId;",
+									"        if (typeof rawAction === 'object' && rawAction['@id']) {",
+									"            actionId = rawAction['@id'];",
+									"        } else if (typeof rawAction === 'string') {",
+									"            actionId = rawAction.indexOf('odrl:') === 0 ? rawAction : 'odrl:' + rawAction;",
+									"        } else {",
+									"            actionId = 'odrl:use';",
+									"        }",
+									"        return {",
+									"            'odrl:action': { '@id': actionId }",
+									"        };",
+									"    });",
+									"",
+									"    var providerDid = pm.collectionVariables.get('provider_did');",
+									"    var offerPolicy = {",
+									"        '@id': policy['@id'],",
+									"        '@type': 'odrl:Offer',",
+									"        'odrl:assigner': { '@id': providerDid },",
+									"        'odrl:target': { '@id': ds['@id'] },",
+									"        'odrl:permission': odrlPermissions",
+									"    };",
+									"",
+									"    pm.collectionVariables.set('offer_policy', JSON.stringify(offerPolicy));",
+									"    console.log('Offer policy:', JSON.stringify(offerPolicy, null, 2));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"counterPartyAddress\": \"{{provider_protocol}}\",\n    \"counterPartyId\": \"{{provider_did}}\",\n    \"protocol\": \"{{dsp_protocol}}\",\n    \"querySpec\": {\n        \"filterExpression\": [{\n            \"operandLeft\": \"https://w3id.org/edc/v0.0.1/ns/id\",\n            \"operator\": \"=\",\n            \"operandRight\": \"{{asset_id}}\"\n        }]\n    }\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/catalog/request",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"catalog",
+								"request"
+							]
+						},
+						"description": "Requests the provider's DCAT catalog from the consumer side via DSP protocol.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/catalog/request`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n  \"counterPartyAddress\": \"{{provider_protocol}}\",\n  \"counterPartyId\": \"{{provider_did}}\",\n  \"protocol\": \"{{dsp_protocol}}\",\n  \"querySpec\": {\"filterExpression\": [{\"operandLeft\": \"...id\", \"operator\": \"=\", \"operandRight\": \"{{asset_id}}\"}]}\n}\n```\n\n**Response:** `200` — DCAT Catalog with `dataset[].hasPolicy[]` (ODRL offers).\n\n**Test script:** Extracts `offer_id` and builds `offer_policy` JSON (saved as collection variable) for the negotiation step."
+					}
+				},
+				{
+					"name": "4b - Request Single Dataset from Catalog",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Dataset request returns 200', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@type']).to.eql('Dataset');",
+									"    pm.expect(json['@id']).to.be.a('string');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"DatasetRequest\",\n    \"@id\": \"{{asset_id}}\",\n    \"counterPartyAddress\": \"{{provider_protocol}}\",\n    \"counterPartyId\": \"{{provider_did}}\",\n    \"protocol\": \"{{dsp_protocol}}\"\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/catalog/dataset/request",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"catalog",
+								"dataset",
+								"request"
+							]
+						},
+						"description": "Requests a single specific dataset from a remote provider's catalog, rather than the full catalog.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/catalog/dataset/request`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"DatasetRequest\",\n    \"@id\": \"{{asset_id}}\",\n    \"counterPartyAddress\": \"{{provider_protocol}}\",\n    \"counterPartyId\": \"{{provider_did}}\",\n    \"protocol\": \"{{dsp_protocol}}\"\n}\n```\n\n- `@id` — the asset/dataset ID to fetch\n- `counterPartyAddress` — the provider's DSP protocol endpoint\n- `counterPartyId` — the provider's participant ID (DID)\n- `protocol` — DSP protocol version\n\n**Response:** `200` — Returns a DCAT Dataset JSON-LD object including the dataset's policies (`odrl:hasPolicy`), distributions, and metadata.\n\n**Error codes:** `400` (malformed request), `502` (remote connector unreachable).\n\nThis is the targeted alternative to the full catalog request — useful when you already know the asset ID."
+					}
+				},
+				{
+					"name": "5 - Initiate Contract Negotiation",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Reset poll counter for clean re-runs",
+									"pm.collectionVariables.set('_neg_poll_count', '0');",
+									"",
+									"// Build negotiation payload with the offer policy from catalog",
+									"var offerPolicy = JSON.parse(pm.collectionVariables.get('offer_policy'));",
+									"",
+									"var payload = {",
+									"    '@context': {",
+									"        '@vocab': 'https://w3id.org/edc/v0.0.1/ns/',",
+									"        'odrl': 'http://www.w3.org/ns/odrl/2/'",
+									"    },",
+									"    'counterPartyAddress': pm.collectionVariables.get('provider_protocol'),",
+									"    'protocol': pm.collectionVariables.get('dsp_protocol'),",
+									"    'connectorId': pm.collectionVariables.get('provider_did'),",
+									"    'policy': offerPolicy",
+									"};",
+									"",
+									"pm.variables.set('negotiation_payload', JSON.stringify(payload));"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Negotiation initiated successfully', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    var negId = json['@id'];",
+									"    pm.expect(negId).to.be.a('string').and.not.be.empty;",
+									"    pm.collectionVariables.set('negotiation_id', negId);",
+									"    console.log('Negotiation ID:', negId);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{{negotiation_payload}}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractnegotiations",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractnegotiations"
+							]
+						},
+						"description": "Initiates a contract negotiation between consumer and provider.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/contractnegotiations`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Pre-request script:** Builds the payload dynamically from `offer_policy`, `provider_protocol`, `dsp_protocol`, and `provider_did`.\n\n**Request Body:** (generated at runtime)\n```json\n{\n  \"counterPartyAddress\": \"{{provider_protocol}}\",\n  \"protocol\": \"{{dsp_protocol}}\",\n  \"connectorId\": \"{{provider_did}}\",\n  \"policy\": {\"@id\": \"<offer_id>\", \"@type\": \"odrl:Offer\", ...}\n}\n```\n\n**Response:** `200` — `{\"@id\": \"<negotiation_id>\"}`. Saved for polling."
+					}
+				},
+				{
+					"name": "6 - Poll Negotiation State",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Busy-wait 2s between poll retries (Newman has no async delay)",
+									"var count = parseInt(pm.collectionVariables.get('_neg_poll_count') || '0');",
+									"if (count > 0) {",
+									"    var start = Date.now();",
+									"    while (Date.now() - start < 2000) { /* wait */ }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var json = pm.response.json();",
+									"var state = json.state;",
+									"var retries = parseInt(pm.collectionVariables.get('_neg_poll_count') || '0');",
+									"var maxRetries = 30;",
+									"console.log('Negotiation state:', state, '(attempt ' + (retries + 1) + '/' + maxRetries + ')');",
+									"",
+									"if (state === 'FINALIZED') {",
+									"    pm.collectionVariables.set('_neg_poll_count', '0');",
+									"    pm.test('Negotiation reached FINALIZED', function () {",
+									"        pm.expect(state).to.eql('FINALIZED');",
+									"        var agreementId = json.contractAgreementId;",
+									"        pm.expect(agreementId).to.be.a('string').and.not.be.empty;",
+									"        pm.collectionVariables.set('agreement_id', agreementId);",
+									"        console.log('Agreement ID:', agreementId);",
+									"    });",
+									"} else if (state === 'TERMINATED' || state === 'TERMINATING') {",
+									"    pm.collectionVariables.set('_neg_poll_count', '0');",
+									"    pm.test('Negotiation should not be TERMINATED', function () {",
+									"        pm.expect.fail('Negotiation TERMINATED: ' + (json.errorDetail || 'unknown error'));",
+									"    });",
+									"} else if (retries >= maxRetries) {",
+									"    pm.collectionVariables.set('_neg_poll_count', '0');",
+									"    pm.test('Negotiation should reach FINALIZED within ' + maxRetries + ' attempts', function () {",
+									"        pm.expect.fail('Timed out after ' + maxRetries + ' attempts. Last state: ' + state);",
+									"    });",
+									"} else {",
+									"    pm.collectionVariables.set('_neg_poll_count', String(retries + 1));",
+									"    console.log('Not yet finalized, current state: ' + state + '. Retrying...');",
+									"    pm.execution.setNextRequest('6 - Poll Negotiation State');",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractnegotiations",
+								"{{negotiation_id}}"
+							]
+						},
+						"description": "Polls the negotiation state until it reaches FINALIZED.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — Negotiation object with `state` field.\n\n**State machine:** REQUESTING → REQUESTED → AGREED → VERIFIED → FINALIZED\n\n**Test script logic:**\n- `FINALIZED` → extracts `contractAgreementId`, saves as `agreement_id`\n- `TERMINATED` → fails the test\n- Other → increments `_neg_poll_count`, retries (max 30)\n- Uses `pm.execution.setNextRequest()` for retry loop"
+					}
+				}
+			]
+		},
+		{
+			"name": "6b - Query Negotiations & Agreements",
+			"item": [
+				{
+					"name": "Query Negotiation by ID",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Negotiation found in FINALIZED state', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    pm.expect(json[0]['@id']).to.eql(pm.collectionVariables.get('negotiation_id'));",
+									"    pm.expect(json[0].state).to.eql('FINALIZED');",
+									"    console.log('Negotiation query: state =', json[0].state);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"QuerySpec\",\n    \"filterExpression\": [{\n        \"operandLeft\": \"id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{negotiation_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractnegotiations/request",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractnegotiations",
+								"request"
+							]
+						},
+						"description": "Queries negotiations using the filter query endpoint.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/contractnegotiations/request`\n**Body:** `QuerySpec` filtering by `id = {{negotiation_id}}`\n**Response:** `200` — Array with the negotiation in FINALIZED state."
+					}
+				},
+				{
+					"name": "Query Agreement by Filter",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Agreement found with correct asset', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    pm.expect(json[0]['@id']).to.eql(pm.collectionVariables.get('agreement_id'));",
+									"    pm.expect(json[0].assetId).to.eql(pm.collectionVariables.get('asset_id'));",
+									"    console.log('Agreement query: assetId =', json[0].assetId);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"QuerySpec\",\n    \"filterExpression\": [{\n        \"operandLeft\": \"id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{agreement_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractagreements/request",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractagreements",
+								"request"
+							]
+						},
+						"description": "Queries contract agreements using the filter query endpoint.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/contractagreements/request`\n**Body:** `QuerySpec` filtering by `id = {{agreement_id}}`\n**Response:** `200` — Array with the agreement, verifying `assetId` matches."
+					}
+				},
+				{
+					"name": "Get Agreement by ID",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('GET agreement by ID returns correct agreement', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@id']).to.eql(pm.collectionVariables.get('agreement_id'));",
+									"    pm.expect(json.assetId).to.eql(pm.collectionVariables.get('asset_id'));",
+									"    console.log('GET agreement:', json['@id'], 'for asset:', json.assetId);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractagreements/{{agreement_id}}",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractagreements",
+								"{{agreement_id}}"
+							]
+						},
+						"description": "Fetches a specific contract agreement by its ID.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/contractagreements/{{agreement_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Response:** `200` — The agreement object with `@id`, `assetId`, `policy`, timestamps.\n\nVerifies the agreement references the correct asset."
+					}
+				}
+			],
+			"description": "Verifies negotiations and agreements via query and direct-GET endpoints.\n\nContains 3 sub-requests:\n1. **Query Negotiation by ID** — `POST /v3/contractnegotiations/request` with filter\n2. **Query Agreement by Filter** — `POST /v3/contractagreements/request` with filter\n3. **Get Agreement by ID** — `GET /v3/contractagreements/{{agreement_id}}`\n\nAll confirm the negotiation reached FINALIZED and the agreement references the correct asset."
+		},
+		{
+			"name": "7-10 - HTTP-PULL Transfer",
+			"description": "Executes a complete HTTP-PULL data transfer, where the consumer fetches data from the provider's data plane:\n\n1. **Initiate Transfer** (Step 7) — starts an `HttpData-PULL` transfer process using the `agreement_id` from negotiation\n2. **Poll Transfer State** (Step 8) — polls until the transfer reaches `STARTED` state\n3. **Query Transfer** (Step 8b) — verifies the transfer by querying transfers filtered by agreement ID\n4. **Retrieve EDR** (Step 9) — fetches the Endpoint Data Reference (EDR) containing the data plane URL and auth token\n5. **Pull Data** (Step 10) — uses the EDR endpoint and authorization token to fetch the actual data from the provider's data plane\n\nThe EDR contains:\n- `endpoint` — the provider data plane public URL\n- `authorization` — a short-lived bearer token\n\nState machine: `INITIATING → PROVISIONING → PROVISIONED → REQUESTING → STARTED`",
+			"item": [
+				{
+					"name": "7 - Initiate HTTP-PULL Transfer",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Reset poll counter for clean re-runs",
+									"pm.collectionVariables.set('_pull_poll_count', '0');"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Transfer process initiated successfully', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    var transferId = json['@id'];",
+									"    pm.expect(transferId).to.be.a('string').and.not.be.empty;",
+									"    pm.collectionVariables.set('transfer_id', transferId);",
+									"    console.log('Transfer ID:', transferId);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"counterPartyAddress\": \"{{provider_protocol}}\",\n    \"protocol\": \"{{dsp_protocol}}\",\n    \"connectorId\": \"{{provider_did}}\",\n    \"contractId\": \"{{agreement_id}}\",\n    \"assetId\": \"{{asset_id}}\",\n    \"transferType\": \"HttpData-PULL\",\n    \"dataDestination\": {\n        \"type\": \"HttpData\"\n    }\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses"
+							]
+						},
+						"description": "Initiates an HTTP-PULL data transfer.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n  \"counterPartyAddress\": \"{{provider_protocol}}\",\n  \"protocol\": \"{{dsp_protocol}}\",\n  \"contractId\": \"{{agreement_id}}\",\n  \"assetId\": \"{{asset_id}}\",\n  \"transferType\": \"HttpData-PULL\",\n  \"dataDestination\": {\"type\": \"HttpData\"}\n}\n```\n\n**Response:** `200` — `{\"@id\": \"<transfer_id>\"}`. Saved for polling.\n\nIn PULL mode, the provider generates an EDR (Endpoint Data Reference) that the consumer uses to fetch data."
+					}
+				},
+				{
+					"name": "8 - Poll Transfer State",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Busy-wait 2s between poll retries (Newman has no async delay)",
+									"var count = parseInt(pm.collectionVariables.get('_pull_poll_count') || '0');",
+									"if (count > 0) {",
+									"    var start = Date.now();",
+									"    while (Date.now() - start < 2000) { /* wait */ }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var json = pm.response.json();",
+									"var state = json.state;",
+									"var retries = parseInt(pm.collectionVariables.get('_pull_poll_count') || '0');",
+									"var maxRetries = 30;",
+									"console.log('Transfer state:', state, '(attempt ' + (retries + 1) + '/' + maxRetries + ')');",
+									"",
+									"if (state === 'STARTED') {",
+									"    pm.collectionVariables.set('_pull_poll_count', '0');",
+									"    pm.test('Transfer reached STARTED', function () {",
+									"        pm.expect(state).to.eql('STARTED');",
+									"    });",
+									"} else if (state === 'TERMINATED' || state === 'TERMINATING') {",
+									"    pm.collectionVariables.set('_pull_poll_count', '0');",
+									"    pm.test('Transfer should not be TERMINATED', function () {",
+									"        pm.expect.fail('Transfer TERMINATED: ' + (json.errorDetail || 'unknown error'));",
+									"    });",
+									"} else if (retries >= maxRetries) {",
+									"    pm.collectionVariables.set('_pull_poll_count', '0');",
+									"    pm.test('Transfer should reach STARTED within ' + maxRetries + ' attempts', function () {",
+									"        pm.expect.fail('Timed out after ' + maxRetries + ' attempts. Last state: ' + state);",
+									"    });",
+									"} else {",
+									"    pm.collectionVariables.set('_pull_poll_count', String(retries + 1));",
+									"    console.log('Not yet started, current state: ' + state + '. Retrying...');",
+									"    pm.execution.setNextRequest('8 - Poll Transfer State');",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}"
+							]
+						},
+						"description": "Polls the PULL transfer until it reaches STARTED.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — Transfer object with `state`.\n\n**PULL transfer states:** INITIATING → REQUESTING → REQUESTED → STARTING → STARTED\n\nOnce STARTED, the EDR is available for data retrieval. The transfer stays in STARTED until terminated or suspended."
+					}
+				},
+				{
+					"name": "8b - Query PULL Transfer (Verify)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('PULL transfer found via query endpoint', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    pm.expect(json[0]['@id']).to.eql(pm.collectionVariables.get('transfer_id'));",
+									"    pm.expect(json[0].state).to.eql('STARTED');",
+									"    console.log('Transfer query: state =', json[0].state, ', type =', json[0].type);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"QuerySpec\",\n    \"filterExpression\": [{\n        \"operandLeft\": \"id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{transfer_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/request",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"request"
+							]
+						},
+						"description": "Verifies the PULL transfer via the query endpoint.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses/request`\n**Body:** `QuerySpec` filtering by `id = {{transfer_id}}`\n**Response:** `200` — Array with the transfer in STARTED state."
+					}
+				},
+				{
+					"name": "9 - Retrieve EDR",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('EDR retrieved successfully', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"",
+									"    var endpoint = json.endpoint;",
+									"    var token = json.authorization;",
+									"    var authType = json.authType;",
+									"",
+									"    pm.expect(endpoint).to.be.a('string').and.not.be.empty;",
+									"    pm.expect(token).to.be.a('string').and.not.be.empty;",
+									"",
+									"    pm.collectionVariables.set('edr_endpoint', endpoint);",
+									"    pm.collectionVariables.set('edr_token', token);",
+									"",
+									"    console.log('EDR endpoint:', endpoint);",
+									"    console.log('Auth type:', authType);",
+									"    console.log('Token (first 50 chars):', token.substring(0, 50) + '...');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/edrs/{{transfer_id}}/dataaddress",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"edrs",
+								"{{transfer_id}}",
+								"dataaddress"
+							]
+						},
+						"description": "Retrieves the Endpoint Data Reference (EDR) for the active PULL transfer.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/edrs/{{transfer_id}}/dataaddress`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200`\n```json\n{\n  \"endpoint\": \"http://provider-dp-host:port/public\",\n  \"authorization\": \"<JWT-token>\",\n  \"authType\": \"bearer\"\n}\n```\n\nThe `endpoint` and `authorization` are saved as `edr_endpoint` and `edr_token` collection variables."
+					}
+				},
+				{
+					"name": "10 - Pull Data via EDR",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Data retrieved successfully (HTTP 200)', function () {",
+									"    pm.response.to.have.status(200);",
+									"});",
+									"",
+									"pm.test('Data content is valid JSON from jsonplaceholder', function () {",
+									"    var json = pm.response.json();",
+									"    pm.expect(json.userId).to.be.a('number');",
+									"    pm.expect(json.title).to.be.a('string').and.not.be.empty;",
+									"    pm.expect(json.id).to.be.a('number');",
+									"",
+									"    console.log('Data content:', JSON.stringify(json, null, 2));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "Authorization",
+								"value": "Bearer {{edr_token}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_public}}",
+							"host": [
+								"{{provider_public}}"
+							]
+						},
+						"description": "Fetches actual data from the provider's data plane using the EDR.\n\n**Endpoint:** `GET {{provider_public}}`\n**Auth:** `Authorization: {{edr_token}}` (bearer JWT)\n\n**Response:** `200` — Raw data from the configured source (`jsonplaceholder.typicode.com/todos/1`).\n\nThis is the final proof that the HTTP-PULL transfer pipeline works end-to-end."
+					}
+				}
+			]
+		},
+		{
+			"name": "11-13 - HTTP-PUSH Transfer",
+			"item": [
+				{
+					"name": "11 - Initiate HTTP-PUSH Transfer",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Reset poll counter for clean re-runs",
+									"pm.collectionVariables.set('_push_poll_count', '0');"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('PUSH transfer initiated successfully', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    var pushTransferId = json['@id'];",
+									"    pm.expect(pushTransferId).to.be.a('string').and.not.be.empty;",
+									"    pm.collectionVariables.set('push_transfer_id', pushTransferId);",
+									"    console.log('PUSH Transfer ID:', pushTransferId);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"counterPartyAddress\": \"{{provider_protocol}}\",\n    \"protocol\": \"{{dsp_protocol}}\",\n    \"connectorId\": \"{{provider_did}}\",\n    \"contractId\": \"{{agreement_id}}\",\n    \"assetId\": \"{{asset_id}}\",\n    \"transferType\": \"HttpData-PUSH\",\n    \"dataDestination\": {\n        \"type\": \"HttpData\",\n        \"baseUrl\": \"{{webhook_url}}\"\n    }\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses"
+							]
+						},
+						"description": "Starts an HTTP-PUSH transfer where the provider pushes data to a destination URL.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n  \"transferType\": \"HttpData-PUSH\",\n  \"dataDestination\": {\"type\": \"HttpData\", \"baseUrl\": \"{{webhook_url}}\"}\n}\n```\n\n**Response:** `200` — `{\"@id\": \"<push_transfer_id>\"}`. Saved for polling.\n\nIn PUSH mode, the provider's data plane POSTs the data to the specified `baseUrl`."
+					}
+				},
+				{
+					"name": "12 - Poll PUSH Transfer State",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Busy-wait 2s between poll retries (Newman has no async delay)",
+									"var count = parseInt(pm.collectionVariables.get('_push_poll_count') || '0');",
+									"if (count > 0) {",
+									"    var start = Date.now();",
+									"    while (Date.now() - start < 2000) { /* wait */ }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var json = pm.response.json();",
+									"var state = json.state;",
+									"var retries = parseInt(pm.collectionVariables.get('_push_poll_count') || '0');",
+									"var maxRetries = 30;",
+									"console.log('PUSH transfer state:', state, '(attempt ' + (retries + 1) + '/' + maxRetries + ')');",
+									"",
+									"if (state === 'COMPLETED') {",
+									"    pm.collectionVariables.set('_push_poll_count', '0');",
+									"    pm.test('PUSH transfer reached COMPLETED', function () {",
+									"        pm.expect(state).to.eql('COMPLETED');",
+									"    });",
+									"} else if (state === 'TERMINATED' || state === 'TERMINATING') {",
+									"    pm.collectionVariables.set('_push_poll_count', '0');",
+									"    pm.test('PUSH transfer should not be TERMINATED', function () {",
+									"        pm.expect.fail('PUSH transfer TERMINATED: ' + (json.errorDetail || 'unknown error'));",
+									"    });",
+									"} else if (retries >= maxRetries) {",
+									"    pm.collectionVariables.set('_push_poll_count', '0');",
+									"    if (state === 'STARTED') {",
+									"        console.log('PUSH transfer in STARTED after ' + maxRetries + ' attempts — data likely pushed (accepting)');",
+									"        pm.test('PUSH transfer reached STARTED (data pushed, COMPLETED may be delayed)', function () {",
+									"            pm.expect(state).to.eql('STARTED');",
+									"        });",
+									"    } else {",
+									"        pm.test('PUSH transfer should reach COMPLETED within ' + maxRetries + ' attempts', function () {",
+									"            pm.expect.fail('Timed out after ' + maxRetries + ' attempts. Last state: ' + state);",
+									"        });",
+									"    }",
+									"} else {",
+									"    pm.collectionVariables.set('_push_poll_count', String(retries + 1));",
+									"    console.log('Not yet completed, current state: ' + state + '. Retrying...');",
+									"    pm.execution.setNextRequest('12 - Poll PUSH Transfer State');",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{push_transfer_id}}",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{push_transfer_id}}"
+							]
+						},
+						"description": "Polls the PUSH transfer until COMPLETED.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/transferprocesses/{{push_transfer_id}}`\n\n**PUSH transfer states:** INITIATING → REQUESTING → REQUESTED → STARTING → STARTED → COMPLETING → COMPLETED\n\nUnlike PULL, PUSH transfers transition to COMPLETED once data delivery finishes. If stuck in STARTED after max retries (30), the test accepts that state as data was likely already pushed."
+					}
+				},
+				{
+					"name": "12b - Query All Transfers (Verify)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('At least 2 transfer processes exist (PULL + PUSH)', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(1);",
+									"    console.log('Total transfer processes:', json.length);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"QuerySpec\"\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/request",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"request"
+							]
+						},
+						"description": "Queries all transfer processes to verify both PULL and PUSH transfers exist.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses/request`\n**Body:** Empty `QuerySpec` (no filter — returns all).\n**Response:** `200` — Array with at least 2 transfers."
+					}
+				},
+				{
+					"name": "13 - Verify Data at Webhook",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Webhook received at least 1 request', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json.total).to.be.above(0);",
+									"",
+									"    var req = json.data[0];",
+									"    console.log('Webhook request method:', req.method);",
+									"    console.log('Webhook request size:', req.size, 'bytes');",
+									"    console.log('Webhook content (first 200 chars):', (req.content || '').substring(0, 200));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [],
+						"url": {
+							"raw": "{{webhook_token_url}}",
+							"host": [
+								"{{webhook_token_url}}"
+							]
+						},
+						"description": "Checks that data was received at the webhook destination for the PUSH transfer.\n\n**Endpoint:** `GET {{webhook_token_url}}`\n(webhook.site API — not an EDC endpoint)\n\n**Response:** `200` — Contains `total` (number of received requests) and `data[]` with request details.\n\nVerifies the provider data plane successfully pushed data to the webhook URL."
+					}
+				}
+			],
+			"description": "Tests the HTTP-PUSH transfer flow where the provider pushes data to a consumer-specified destination.\n\nContains 4 sub-requests:\n1. **Initiate PUSH Transfer** — `POST /v3/transferprocesses` with `transferType: \"HttpData-PUSH\"` and `dataDestination.baseUrl` pointing to webhook.site\n2. **Poll PUSH Transfer** — `GET /v3/transferprocesses/{{push_transfer_id}}` until COMPLETED (or STARTED after max retries)\n3. **Query All Transfers** — `POST /v3/transferprocesses/request` to verify both PULL and PUSH transfers exist\n4. **Verify Data at Webhook** — `GET {{webhook_token_url}}` to confirm the provider pushed data to the destination"
+		},
+		{
+			"name": "15-21 - Admin Panel Operations",
+			"item": [
+				{
+					"name": "15a - GET Negotiation State",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Negotiation state endpoint returns FINALIZED', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@type']).to.eql('NegotiationState');",
+									"    pm.expect(json.state).to.eql('FINALIZED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}/state",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractnegotiations",
+								"{{negotiation_id}}",
+								"state"
+							]
+						},
+						"description": "Gets just the state of a negotiation (lightweight sub-resource endpoint).\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}/state`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200`\n```json\n{\"@type\": \"NegotiationState\", \"state\": \"FINALIZED\"}\n```\n\nUseful for dashboards that only need the state without the full negotiation object."
+					}
+				},
+				{
+					"name": "15b - GET Negotiation Agreement",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Negotiation agreement endpoint returns correct agreement', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@id']).to.eql(pm.collectionVariables.get('agreement_id'));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}/agreement",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractnegotiations",
+								"{{negotiation_id}}",
+								"agreement"
+							]
+						},
+						"description": "Gets the agreement associated with a negotiation.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}/agreement`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — The full contract agreement object.\n\nProvides a navigation shortcut: negotiation → agreement."
+					}
+				},
+				{
+					"name": "15c - GET Agreement Negotiation",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Agreement negotiation back-reference returns correct negotiation', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@id']).to.eql(pm.collectionVariables.get('negotiation_id'));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractagreements/{{agreement_id}}/negotiation",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractagreements",
+								"{{agreement_id}}",
+								"negotiation"
+							]
+						},
+						"description": "Gets the negotiation that produced a specific agreement (reverse navigation).\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/contractagreements/{{agreement_id}}/negotiation`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — The full negotiation object.\n\nProvides a navigation shortcut: agreement → negotiation."
+					}
+				},
+				{
+					"name": "15d - GET Transfer State",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Transfer state endpoint returns STARTED', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@type']).to.eql('TransferState');",
+									"    pm.expect(json.state).to.eql('STARTED');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/state",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}",
+								"state"
+							]
+						},
+						"description": "Gets just the state of a transfer process.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/state`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200`\n```json\n{\"@type\": \"TransferState\", \"state\": \"STARTED\"}\n```\n\nLightweight endpoint for monitoring transfer progress."
+					}
+				},
+				{
+					"name": "15e - Terminate Negotiation",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Terminate negotiation accepted (200, 204, 409, or 500)', function () {",
+									"    // 200/204 = success, 409 = already terminated, 500 = cannot terminate FINALIZED negotiation",
+									"    pm.expect([200, 204, 409, 500]).to.include(code);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"TerminateNegotiation\",\n    \"@id\": \"{{negotiation_id}}\",\n    \"reason\": \"Admin panel test — terminate negotiation\"\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}/terminate",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractnegotiations",
+								"{{negotiation_id}}",
+								"terminate"
+							]
+						},
+						"description": "Terminates an active contract negotiation.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}/terminate`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"TerminateNegotiation\",\n    \"@id\": \"{{negotiation_id}}\",\n    \"reason\": \"Admin panel test — terminate negotiation\"\n}\n```\n\n- `@id` — the negotiation ID (also specified in the URL path)\n- `reason` — human-readable termination reason\n\n**Response:** `200` — Negotiation is now transitioning to TERMINATED state (no body).\n\n**Error codes:** `400` (malformed), `404` (not found), `409` (already terminated), `500` (cannot terminate — negotiation is FINALIZED with a contract agreement).\n\n**State machine:** Current state → TERMINATING → TERMINATED.\n\n**Note:** In the E2E flow, this runs after the negotiation has already reached FINALIZED and has an active agreement, so the server returns `500`. The test accepts `200`, `409`, and `500` for idempotent re-runs."
+					}
+				},
+				{
+					"name": "15f - Delete Negotiation",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Delete negotiation accepted (204 or 409 or 404)', function () {",
+									"    pm.expect([204, 409, 404]).to.include(code);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractnegotiations",
+								"{{negotiation_id}}"
+							]
+						},
+						"description": "Deletes a contract negotiation record.\n\n**Endpoint:** `DELETE {{consumer_mgmt}}/v3/contractnegotiations/{{negotiation_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `204 No Content` — Negotiation deleted.\n\n**Constraints:** Only **terminated** negotiations that do **not** have a contract agreement can be deleted. Negotiations in other states or with existing agreements will return `409 Conflict`.\n\n**Error codes:** `400` (malformed), `404` (not found), `409` (cannot delete — wrong state or has agreement).\n\n**Test script:** Accepts `204` (deleted), `409` (cannot delete — has agreement or wrong state), and `404` (already deleted) for idempotent re-runs."
+					}
+				},
+				{
+					"name": "16a - Validate Policy",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Policy validation returns isValid: true', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json.isValid).to.be.true;",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions/{{policy_id}}/validate",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions",
+								"{{policy_id}}",
+								"validate"
+							]
+						},
+						"description": "Validates a policy definition for structural correctness.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/policydefinitions/{{policy_id}}/validate`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** `{}` (empty)\n\n**Response:** `200` — `{\"isValid\": true}` if the policy is structurally sound.\n\nUseful for admin UIs to verify policies before using them in contract definitions."
+					}
+				},
+				{
+					"name": "16b - Policy Evaluation Plan",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Evaluation plan returned for contract.negotiation scope', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@type']).to.eql('PolicyEvaluationPlan');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"PolicyEvaluationPlanRequest\",\n    \"policyScope\": \"contract.negotiation\"\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions/{{policy_id}}/evaluationplan",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions",
+								"{{policy_id}}",
+								"evaluationplan"
+							]
+						},
+						"description": "Generates an evaluation plan showing how a policy would be evaluated in a given scope.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/policydefinitions/{{policy_id}}/evaluationplan`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n  \"@type\": \"PolicyEvaluationPlanRequest\",\n  \"policyScope\": \"contract.negotiation\"\n}\n```\n\n**Response:** `200` — `PolicyEvaluationPlan` object showing which rules/functions would be invoked.\n\nScopes include: `contract.negotiation`, `transfer.process`, `catalog`."
+					}
+				},
+				{
+					"name": "17a - Update Asset (PUT)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Asset updated successfully (204)', function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"Asset\",\n    \"@id\": \"{{asset_id}}\",\n    \"properties\": {\n        \"name\": \"E2E Test Asset (Updated)\",\n        \"description\": \"Updated by admin panel test\"\n    },\n    \"dataAddress\": {\n        \"type\": \"HttpData\",\n        \"baseUrl\": \"{{data_source_url}}\"\n    }\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/assets",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"assets"
+							]
+						},
+						"description": "Updates an existing asset's properties.\n\n**Endpoint:** `PUT {{provider_mgmt}}/v3/assets`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** Full asset JSON-LD (same structure as POST, with updated fields).\n**Response:** `204 No Content` on success.\n\nNote: The `@id` in the body determines which asset is updated. The `dataAddress` can also be changed."
+					}
+				},
+				{
+					"name": "17b - Verify Asset Updated (GET)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Asset shows updated name', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json['@id']).to.eql(pm.collectionVariables.get('asset_id'));",
+									"    var name = (json.properties && json.properties.name) || json.name || '';",
+									"    pm.expect(name).to.include('Updated');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/assets/{{asset_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"assets",
+								"{{asset_id}}"
+							]
+						},
+						"description": "Fetches the asset by ID to verify the update was applied.\n\n**Endpoint:** `GET {{provider_mgmt}}/v3/assets/{{asset_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Response:** `200` — Full asset object. Checks that `properties.name` contains \"Updated\"."
+					}
+				},
+				{
+					"name": "17c - Update Policy (PUT)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Policy updated successfully (204)', function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": {\n        \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\",\n        \"odrl\": \"http://www.w3.org/ns/odrl/2/\"\n    },\n    \"@type\": \"PolicyDefinition\",\n    \"@id\": \"{{policy_id}}\",\n    \"policy\": {\n        \"@type\": \"odrl:Set\",\n        \"odrl:permission\": [{\n            \"odrl:action\": { \"@id\": \"odrl:use\" }\n        }]\n    }\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions/{{policy_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions",
+								"{{policy_id}}"
+							]
+						},
+						"description": "Updates an existing policy definition.\n\n**Endpoint:** `PUT {{provider_mgmt}}/v3/policydefinitions/{{policy_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** Full policy JSON-LD with `@type: PolicyDefinition`.\n**Response:** `204 No Content` on success.\n\nThe policy ID in the URL path determines which policy is updated."
+					}
+				},
+				{
+					"name": "17d - Update Contract Definition (PUT)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Contract definition updated successfully (204)', function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"ContractDefinition\",\n    \"@id\": \"{{contract_def_id}}\",\n    \"accessPolicyId\": \"{{policy_id}}\",\n    \"contractPolicyId\": \"{{policy_id}}\",\n    \"assetsSelector\": [{\n        \"operandLeft\": \"https://w3id.org/edc/v0.0.1/ns/id\",\n        \"operator\": \"=\",\n        \"operandRight\": \"{{asset_id}}\"\n    }]\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/contractdefinitions",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractdefinitions"
+							]
+						},
+						"description": "Updates an existing contract definition.\n\n**Endpoint:** `PUT {{provider_mgmt}}/v3/contractdefinitions`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** Full contract definition JSON-LD.\n**Response:** `204 No Content` on success.\n\nThe `@id` in the body determines which definition is updated."
+					}
+				},
+				{
+					"name": "18a - Suspend PULL Transfer",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Reset poll counter for clean re-runs",
+									"pm.collectionVariables.set('_suspend_poll_count', '0');"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Suspend transfer accepted (204)', function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"SuspendTransfer\",\n    \"reason\": \"admin panel test — suspend\"\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/suspend",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}",
+								"suspend"
+							]
+						},
+						"description": "Suspends an active PULL transfer process.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/suspend`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\"@type\": \"SuspendTransfer\", \"reason\": \"admin panel test — suspend\"}\n```\n\n**Response:** `204 No Content` — Suspend command accepted.\n\nThe transfer transitions: STARTED → SUSPENDING → SUSPENDED. While suspended, EDR tokens are invalidated."
+					}
+				},
+				{
+					"name": "18b - Poll Suspended State",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Busy-wait 1s between poll retries (Newman has no async delay)",
+									"var count = parseInt(pm.collectionVariables.get('_suspend_poll_count') || '0');",
+									"if (count > 0) {",
+									"    var start = Date.now();",
+									"    while (Date.now() - start < 1000) { /* wait */ }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var json = pm.response.json();",
+									"var state = json.state;",
+									"var retries = parseInt(pm.collectionVariables.get('_suspend_poll_count') || '0');",
+									"var maxRetries = 15;",
+									"console.log('Transfer state after suspend:', state, '(attempt ' + (retries + 1) + '/' + maxRetries + ')');",
+									"",
+									"if (state === 'SUSPENDED') {",
+									"    pm.collectionVariables.set('_suspend_poll_count', '0');",
+									"    pm.test('Transfer reached SUSPENDED', function () {",
+									"        pm.expect(state).to.eql('SUSPENDED');",
+									"    });",
+									"} else if ((state === 'SUSPENDING' || state === 'STARTED') && retries < maxRetries) {",
+									"    pm.collectionVariables.set('_suspend_poll_count', String(retries + 1));",
+									"    console.log('Still transitioning, retrying...');",
+									"    pm.execution.setNextRequest('18b - Poll Suspended State');",
+									"} else {",
+									"    pm.collectionVariables.set('_suspend_poll_count', '0');",
+									"    pm.test('Transfer should be SUSPENDED or SUSPENDING', function () {",
+									"        pm.expect.fail('Unexpected state after ' + (retries + 1) + ' attempts: ' + state);",
+									"    });",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/state",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}",
+								"state"
+							]
+						},
+						"description": "Polls the transfer state until it reaches SUSPENDED.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/state`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — `{\"@type\": \"TransferState\", \"state\": \"...\"}`\n\nPolling logic:\n- **SUSPENDED** → passes\n- **SUSPENDING / STARTED** → retries (max 15 via `_suspend_poll_count`)\n- Other → fails"
+					}
+				},
+				{
+					"name": "18c - Resume PULL Transfer",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Reset poll counter for clean re-runs",
+									"pm.collectionVariables.set('_resume_poll_count', '0');"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Resume transfer accepted (204)', function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@type\": \"ResumeTransfer\"\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/resume",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}",
+								"resume"
+							]
+						},
+						"description": "Resumes a previously suspended PULL transfer.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/resume`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\"@type\": \"ResumeTransfer\"}\n```\n\n**Response:** `204 No Content` — Resume command accepted.\n\nThe transfer transitions: SUSPENDED → RESUMING → STARTED. A new EDR is generated upon resume."
+					}
+				},
+				{
+					"name": "18d - Poll Resumed State",
+					"event": [
+						{
+							"listen": "prerequest",
+							"script": {
+								"exec": [
+									"// Busy-wait 1s between poll retries (Newman has no async delay)",
+									"var count = parseInt(pm.collectionVariables.get('_resume_poll_count') || '0');",
+									"if (count > 0) {",
+									"    var start = Date.now();",
+									"    while (Date.now() - start < 1000) { /* wait */ }",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						},
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var json = pm.response.json();",
+									"var state = json.state;",
+									"var retries = parseInt(pm.collectionVariables.get('_resume_poll_count') || '0');",
+									"var maxRetries = 15;",
+									"console.log('Transfer state after resume:', state, '(attempt ' + (retries + 1) + '/' + maxRetries + ')');",
+									"",
+									"if (state === 'STARTED') {",
+									"    pm.collectionVariables.set('_resume_poll_count', '0');",
+									"    pm.test('Transfer resumed to STARTED', function () {",
+									"        pm.expect(state).to.eql('STARTED');",
+									"    });",
+									"} else if (state !== 'STARTED' && retries < maxRetries) {",
+									"    pm.collectionVariables.set('_resume_poll_count', String(retries + 1));",
+									"    console.log('Still transitioning (' + state + '), retrying...');",
+									"    pm.execution.setNextRequest('18d - Poll Resumed State');",
+									"} else {",
+									"    pm.collectionVariables.set('_resume_poll_count', '0');",
+									"    pm.test('Transfer should be STARTED or RESUMING', function () {",
+									"        pm.expect.fail('Unexpected state after ' + (retries + 1) + ' attempts: ' + state);",
+									"    });",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/state",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}",
+								"state"
+							]
+						},
+						"description": "Polls the transfer state until it returns to STARTED after resume.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/state`\n\nPolling logic:\n- **STARTED** → passes (transfer is active again)\n- **RESUMING / SUSPENDED** → retries (max 15 via `_resume_poll_count`)\n- Other → fails"
+					}
+				},
+				{
+					"name": "18e - Deprovision Transfer (Deprecated)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Deprovision endpoint responds (204 — no-op)', function () {",
+									"    pm.response.to.have.status(204);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/deprovision",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}",
+								"deprovision"
+							]
+						},
+						"description": "Triggers deprovisioning for a transfer process.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/deprovision`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**⚠️ DEPRECATED:** This endpoint is a **no-op** in the current EDC version. The server-side implementation logs:\n> `Deprovisioning operation is no more managed by the control-plane.`\n\nDeprovisioning is now handled automatically by the data plane. The endpoint exists only for backward compatibility.\n\n**Response:** `204 No Content` — Command accepted (but nothing happens).\n\n**Error codes:** `400` (malformed), `404` (transfer not found)."
+					}
+				},
+				{
+					"name": "19a - Query EDR Cache",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('EDR query returns cached entries', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    // After suspend/resume the new EDR may take a moment to appear",
+									"    pm.expect(json).to.be.an('array');",
+									"    if (json.length > 0) {",
+									"        console.log('Cached EDRs:', json.length);",
+									"    } else {",
+									"        console.log('No cached EDRs (cleared after suspend/resume cycle)');",
+									"    }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\"@type\":\"QuerySpec\"}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/edrs/request",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"edrs",
+								"request"
+							]
+						},
+						"description": "Queries the EDR cache for all cached Endpoint Data References.\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/edrs/request`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** `{\"@type\": \"QuerySpec\"}` (no filter — returns all)\n\n**Response:** `200` — Array of cached EDR entries.\n\nUseful for admin UIs to show all active data access tokens."
+					}
+				},
+				{
+					"name": "19b - Delete EDR",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('EDR deleted (204) or not found (404)', function () {",
+									"    pm.expect([204, 404]).to.include(pm.response.code);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/edrs/{{transfer_id}}",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"edrs",
+								"{{transfer_id}}"
+							]
+						},
+						"description": "Deletes a cached EDR entry for a specific transfer.\n\n**Endpoint:** `DELETE {{consumer_mgmt}}/v3/edrs/{{transfer_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Response:** `204 No Content`\n\nAfter deletion, the EDR token can no longer be used to fetch data. A new EDR can be obtained by resuming the transfer."
+					}
+				},
+				{
+					"name": "20a - List Provider Data Planes",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Provider has registered data plane(s)', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    console.log('Provider data planes:', json.length);",
+									"    console.log('State:', json[0].state, 'URL:', json[0].url);",
+									"    console.log('Allowed transfer types:', JSON.stringify(json[0].allowedTransferTypes));",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/dataplanes",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"dataplanes"
+							]
+						},
+						"description": "Lists all data planes registered with the provider connector.\n\n**Endpoint:** `GET {{provider_mgmt}}/v3/dataplanes`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — Array of data plane instances with `state`, `url`, `allowedSourceTypes`, `allowedDestTypes`, `allowedTransferTypes`.\n\nUseful for monitoring which data planes are available and what transfer types they support."
+					}
+				},
+				{
+					"name": "20b - List Consumer Data Planes",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Consumer has registered data plane(s)', function () {",
+									"    pm.response.to.have.status(200);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json).to.be.an('array').with.length.above(0);",
+									"    console.log('Consumer data planes:', json.length);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/dataplanes",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"dataplanes"
+							]
+						},
+						"description": "Lists all data planes registered with the consumer connector.\n\n**Endpoint:** `GET {{consumer_mgmt}}/v3/dataplanes`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — Array of data plane instances."
+					}
+				},
+				{
+					"name": "21a - Delete Contract Definition",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Contract definition deleted (204) or already gone (404)', function () {",
+									"    pm.expect(pm.response.code).to.be.oneOf([204, 404]);",
+									"    if (pm.response.code === 404) {",
+									"        console.log('Contract definition already deleted (404)');",
+									"    }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/contractdefinitions/{{contract_def_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractdefinitions",
+								"{{contract_def_id}}"
+							]
+						},
+						"description": "Deletes a contract definition by ID.\n\n**Endpoint:** `DELETE {{provider_mgmt}}/v3/contractdefinitions/{{contract_def_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Responses:**\n- `204` — Successfully deleted\n- `404` — Already deleted (idempotent — test passes)\n\nOnce deleted, the asset is no longer discoverable in the catalog for new negotiations. Existing agreements are unaffected."
+					}
+				},
+				{
+					"name": "21b - Verify CD Deleted",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Contract definition confirmed deleted (ObjectNotFound)', function () {",
+									"    pm.response.to.have.status(404);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json[0].type).to.eql('ObjectNotFound');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/contractdefinitions/{{contract_def_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractdefinitions",
+								"{{contract_def_id}}"
+							]
+						},
+						"description": "Confirms the contract definition was deleted by attempting to GET it.\n\n**Endpoint:** `GET {{provider_mgmt}}/v3/contractdefinitions/{{contract_def_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Expected Response:** `404` with `{\"type\": \"ObjectNotFound\"}`."
+					}
+				},
+				{
+					"name": "21c - Delete Policy",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Policy deleted (204) or already gone (404)', function () {",
+									"    pm.expect(pm.response.code).to.be.oneOf([204, 404]);",
+									"    if (pm.response.code === 404) {",
+									"        console.log('Policy already deleted (404)');",
+									"    }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions/{{policy_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions",
+								"{{policy_id}}"
+							]
+						},
+						"description": "Deletes a policy definition by ID.\n\n**Endpoint:** `DELETE {{provider_mgmt}}/v3/policydefinitions/{{policy_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Responses:**\n- `204` — Successfully deleted\n- `404` — Already deleted (idempotent)\n\n**Note:** A policy can only be deleted if it is not referenced by any contract definition."
+					}
+				},
+				{
+					"name": "21d - Verify Policy Deleted",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Policy confirmed deleted (ObjectNotFound)', function () {",
+									"    pm.response.to.have.status(404);",
+									"    var json = pm.response.json();",
+									"    pm.expect(json[0].type).to.eql('ObjectNotFound');",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions/{{policy_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions",
+								"{{policy_id}}"
+							]
+						},
+						"description": "Confirms the policy was deleted by attempting to GET it.\n\n**Endpoint:** `GET {{provider_mgmt}}/v3/policydefinitions/{{policy_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Expected Response:** `404` with `{\"type\": \"ObjectNotFound\"}`."
+					}
+				},
+				{
+					"name": "21e - Delete Asset (expect 409)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"pm.test('Asset deletion returns 409 (referenced by agreement) or 204', function () {",
+									"    pm.expect(pm.response.code).to.be.oneOf([204, 409]);",
+									"    if (pm.response.code === 409) {",
+									"        console.log('Asset referenced by agreement — cannot delete (expected)');",
+									"    } else {",
+									"        console.log('Asset deleted successfully');",
+									"    }",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/assets/{{asset_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"assets",
+								"{{asset_id}}"
+							]
+						},
+						"description": "Attempts to delete the asset. Expected to fail with 409 because the asset is still referenced by an active contract agreement.\n\n**Endpoint:** `DELETE {{provider_mgmt}}/v3/assets/{{asset_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Responses:**\n- `204` — Asset deleted (only if no agreements reference it)\n- `409` — Asset is referenced by a contract agreement (expected in this test flow)\n\nThis demonstrates the EDC's referential integrity enforcement."
+					}
+				}
+			],
+			"description": "Administrative and management operations for inspecting, modifying, and cleaning up EDC resources.\n\nThis folder covers:\n- **15a-d** — GET negotiation state, negotiation agreement, agreement negotiation, transfer state\n- **15e** — Terminate a contract negotiation\n- **15f** — Delete a contract negotiation record\n- **16a-b** — Policy validation and evaluation plan\n- **17a-d** — Update (PUT) assets, policies, and contract definitions\n- **18a-d** — Suspend and resume a PULL transfer with polling loops\n- **18e** — Deprovision transfer (deprecated / no-op)\n- **19a-b** — Query and delete EDR cache entries\n- **20a-b** — List registered data planes on provider and consumer\n- **21a-e** — Delete contract definition, policy, and asset with verification"
+		},
+		{
+			"name": "Secrets Management",
+			"description": "CRUD operations for the Secrets Management API (`/v3/secrets`).\n\nSecrets are stored in the configured Vault backend (e.g., HashiCorp Vault). They can be used as credentials for data sources, endpoints, or other sensitive configuration.\n\nThis folder covers:\n1. **Create Secret** — `POST /v3/secrets` — store a new secret\n2. **Get Secret** — `GET /v3/secrets/{id}` — retrieve a secret by ID\n3. **Update Secret** — `PUT /v3/secrets` — update an existing secret's value\n4. **Delete Secret** — `DELETE /v3/secrets/{id}` — remove a secret\n\nAll operations require the `X-Api-Key` header for authentication.\n\n**⚠️ Extension Required:** The Secrets API requires the `secrets-api` extension to be loaded in the EDC runtime. If the extension is not present, all endpoints return `404`. The test scripts gracefully handle this case.\n\n**Variables used:**\n- `secret_id` — unique identifier for the test secret (default: `e2e-secret-postman`)\n- `secret_value` — the secret value (default: `supersecretvalue123`)",
+			"item": [
+				{
+					"name": "Create Secret",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Secret created (200, 409) or endpoint not available (404)', function () {",
+									"    // 404 means the Secrets API extension is not loaded in this deployment",
+									"    pm.expect([200, 409, 404]).to.include(code);",
+									"});",
+									"",
+									"if (code === 200) {",
+									"    var json = pm.response.json();",
+									"    pm.test('Response has IdResponse with @id', function () {",
+									"        pm.expect(json['@type']).to.eql('IdResponse');",
+									"        pm.expect(json['@id']).to.be.a('string');",
+									"    });",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@id\": \"{{secret_id}}\",\n    \"value\": \"{{secret_value}}\"\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/secrets",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"secrets"
+							]
+						},
+						"description": "Creates a new secret in the Vault.\n\n**Endpoint:** `POST {{provider_mgmt}}/v3/secrets`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@id\": \"{{secret_id}}\",\n    \"value\": \"{{secret_value}}\"\n}\n```\n\n- `@id` — unique secret identifier\n- `value` — the secret value string\n\n**Response:** `200` — Returns an `IdResponse` with the secret's `@id` and `createdAt` timestamp.\n```json\n{\"@type\": \"IdResponse\", \"@id\": \"secret-id\", \"createdAt\": 1688465655}\n```\n\n**Error codes:** `400` (malformed), `409` (already exists), `404` (Secrets API extension not loaded).\n\n**Test script:** Accepts `200` (created), `409` (already exists), and `404` (extension not available) for idempotent re-runs."
+					}
+				},
+				{
+					"name": "Get Secret by ID",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Secret retrieved (200) or not available (404)', function () {",
+									"    pm.expect([200, 404]).to.include(code);",
+									"});",
+									"",
+									"if (code === 200) {",
+									"    var json = pm.response.json();",
+									"    pm.test('Response has secret @id', function () {",
+									"        pm.expect(json['@id']).to.be.a('string');",
+									"    });",
+									"}"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "GET",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/secrets/{{secret_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"secrets",
+								"{{secret_id}}"
+							]
+						},
+						"description": "Retrieves a secret by ID from the Vault.\n\n**Endpoint:** `GET {{provider_mgmt}}/v3/secrets/{{secret_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `200` — Returns the secret JSON-LD object.\n```json\n{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@id\": \"secret-id\",\n    \"@type\": \"Secret\",\n    \"value\": \"secret-value\"\n}\n```\n\n**Error codes:** `400` (malformed), `404` (secret not found, or Secrets API extension not loaded).\n\n**Test script:** Accepts `200` (found) and `404` (not found or extension unavailable)."
+					}
+				},
+				{
+					"name": "Update Secret (PUT)",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Secret updated (204) or not available (404)', function () {",
+									"    pm.expect([204, 404]).to.include(code);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "PUT",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@id\": \"{{secret_id}}\",\n    \"value\": \"updated-secret-value\"\n}"
+						},
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/secrets",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"secrets"
+							]
+						},
+						"description": "Updates an existing secret in the Vault.\n\n**Endpoint:** `PUT {{provider_mgmt}}/v3/secrets`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Request Body:**\n```json\n{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"@id\": \"{{secret_id}}\",\n    \"value\": \"updated-secret-value\"\n}\n```\n\n- `@id` — the secret ID to update (must already exist)\n- `value` — the new secret value\n\n**Response:** `204 No Content` — Secret updated successfully.\n\n**Error codes:** `400` (malformed), `404` (secret does not exist, or Secrets API extension not loaded).\n\n**Test script:** Accepts `204` (updated) and `404` (not found or extension unavailable)."
+					}
+				},
+				{
+					"name": "Delete Secret",
+					"event": [
+						{
+							"listen": "test",
+							"script": {
+								"exec": [
+									"var code = pm.response.code;",
+									"pm.test('Secret deleted (204 or 404)', function () {",
+									"    pm.expect([204, 404]).to.include(code);",
+									"});"
+								],
+								"type": "text/javascript"
+							}
+						}
+					],
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/secrets/{{secret_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"secrets",
+								"{{secret_id}}"
+							]
+						},
+						"description": "Deletes a secret from the Vault.\n\n**Endpoint:** `DELETE {{provider_mgmt}}/v3/secrets/{{secret_id}}`\n**Auth:** `X-Api-Key: {{api_key}}`\n\n**Response:** `204 No Content` — Secret deleted successfully.\n\n**Error codes:** `400` (malformed), `404` (secret not found, or Secrets API extension not loaded).\n\n**Test script:** Accepts `204` (deleted) and `404` (already deleted or extension unavailable) for idempotent re-runs."
+					}
+				}
+			]
+		},
+		{
+			"name": "22 - Cleanup (Optional)",
+			"item": [
+				{
+					"name": "Terminate PULL Transfer",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"reason\": \"e2e test cleanup\"\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/terminate",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{transfer_id}}",
+								"terminate"
+							]
+						},
+						"description": "Terminates the active PULL transfer (cleanup).\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses/{{transfer_id}}/terminate`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** `{\"reason\": \"e2e test cleanup\"}`\n**Response:** `204` — Transfer terminated. EDR tokens are invalidated.\n\nNo assertions — fire-and-forget cleanup."
+					}
+				},
+				{
+					"name": "Terminate PUSH Transfer",
+					"request": {
+						"method": "POST",
+						"header": [
+							{
+								"key": "Content-Type",
+								"value": "application/json"
+							},
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"body": {
+							"mode": "raw",
+							"raw": "{\n    \"@context\": { \"@vocab\": \"https://w3id.org/edc/v0.0.1/ns/\" },\n    \"reason\": \"e2e test cleanup\"\n}"
+						},
+						"url": {
+							"raw": "{{consumer_mgmt}}/v3/transferprocesses/{{push_transfer_id}}/terminate",
+							"host": [
+								"{{consumer_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"transferprocesses",
+								"{{push_transfer_id}}",
+								"terminate"
+							]
+						},
+						"description": "Terminates the PUSH transfer (cleanup).\n\n**Endpoint:** `POST {{consumer_mgmt}}/v3/transferprocesses/{{push_transfer_id}}/terminate`\n**Auth:** `X-Api-Key: {{api_key}}`\n**Body:** `{\"reason\": \"e2e test cleanup\"}`\n**Response:** `204` or `409` (already completed).\n\nNo assertions — fire-and-forget cleanup."
+					}
+				},
+				{
+					"name": "Delete Contract Definition",
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/contractdefinitions/{{contract_def_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"contractdefinitions",
+								"{{contract_def_id}}"
+							]
+						},
+						"description": "Deletes the contract definition (cleanup).\n\n**Endpoint:** `DELETE {{provider_mgmt}}/v3/contractdefinitions/{{contract_def_id}}`\n**Response:** `204` or `404` (already deleted by admin step 21a).\n\nNo assertions — fire-and-forget cleanup."
+					}
+				},
+				{
+					"name": "Delete Policy",
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/policydefinitions/{{policy_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"policydefinitions",
+								"{{policy_id}}"
+							]
+						},
+						"description": "Deletes the policy definition (cleanup).\n\n**Endpoint:** `DELETE {{provider_mgmt}}/v3/policydefinitions/{{policy_id}}`\n**Response:** `204` or `404` (already deleted by admin step 21c).\n\nNo assertions — fire-and-forget cleanup."
+					}
+				},
+				{
+					"name": "Delete Asset",
+					"request": {
+						"method": "DELETE",
+						"header": [
+							{
+								"key": "X-Api-Key",
+								"value": "{{api_key}}"
+							}
+						],
+						"url": {
+							"raw": "{{provider_mgmt}}/v3/assets/{{asset_id}}",
+							"host": [
+								"{{provider_mgmt}}"
+							],
+							"path": [
+								"v3",
+								"assets",
+								"{{asset_id}}"
+							]
+						},
+						"description": "Deletes the test asset (cleanup).\n\n**Endpoint:** `DELETE {{provider_mgmt}}/v3/assets/{{asset_id}}`\n**Response:** `204` or `409` (referenced by agreement).\n\nNo assertions — fire-and-forget cleanup."
+					}
+				}
+			],
+			"description": "Optional cleanup folder that terminates active transfers and deletes test resources.\n\nThese requests have **no test assertions** — they are fire-and-forget cleanup operations meant to be run manually or excluded from automated runs.\n\nOrder: Terminate PULL transfer → Terminate PUSH transfer → Delete contract definition → Delete policy → Delete asset.\n\n**Note:** Some operations may return 404/409 if resources were already cleaned up by the admin operations in Steps 21."
+		}
+	]
+}

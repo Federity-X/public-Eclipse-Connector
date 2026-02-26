@@ -315,3 +315,7 @@ include(":dist:bom:controlplane-feature-sql-bom")
 
 include(":dist:bom:dataplane-base-bom")
 include(":dist:bom:dataplane-feature-sql-bom")
+
+// Launcher modules -----------------------------------------------------------
+include(":launcher:controlplane-dcp")
+include(":launcher:dataplane")
