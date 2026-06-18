@@ -23,23 +23,31 @@
           "type": "string"
         },
         "properties": {
-          "type": "object"
+          "type": "object",
+          "example": {
+            "endpointURL": "http://catalog/url",
+            "format": "http://w3c.org/dspace/profile/catalog"
+          },
+          "properties": {
+            "endpointURL": {
+              "type": "string"
+            },
+            "format": {
+              "type": "string"
+            }
+          }
         },
         "privateProperties": {
           "type": "object"
         },
         "isCatalog": {
           "type": "boolean"
-        },
-        "dataAddress": {
-          "$ref": "https://w3id.org/edc/connector/management/schema/v4/data-address-schema.json"
         }
       },
       "required": [
         "@context",
         "@type",
-        "properties",
-        "dataAddress"
+        "properties"
       ]
     }
   }
